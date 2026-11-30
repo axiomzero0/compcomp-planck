@@ -87,3 +87,19 @@ is OB-DR-4's obligation.
 - Layer IV (FV-2 tooling) gains the subset-v2 extractor (`tools/extractor/src/parse.rs` et al.), the transcription instrument (`tools/extractor/src/transcribe.rs`), and the committed bootstrap cross-check generator (`tools/extractor/bootstrap/gen_operator_data.py`).
 - Layer III (reference kernels, math/) is unchanged: `math/crates/planck-charclass` and `math/crates/planck-operator-math` remain the EXH-certified reference sources; the reference-axis tables under `extract/*/ground_truth/ref_*.rs` are generated FROM them mechanically and are consumed by the DIF tests, never shipped.
 - The DIF reference axis (extracted vs kernel vs reference over the complete pinned domains) is the mechanical closure of the math/ -> rocq/ transcription loop.
+
+## Amendment 2026-12-01 (the Peregrine feasibility-study pass, vote round 7)
+
+- Layer II (proofs, rocq/) gains `rocq/subset-report.md` — the OB-DR-2 artifact
+  (46 rows, one per Volume 02 section) and the pin prerequisite of CEP-DR-01 §6.
+  It is a document: no executable content, no extraction output, no verified-
+  extraction claim (DR-5.1 unchanged). `rocq/rustc-assumptions.md` (OB-DR-4) is
+  named as the layer's next prerequisite artifact; it does not exist yet.
+- The Peregrine toolchain is pinned OUTSIDE the repository (peregrine-tool
+  386251f, rocq-typed-extraction 407ab69, ConCert 35309e5; revisions and roles
+  in rocq/subset-report.md §2). These clones are third-party verification
+  tooling under evaluation: they are NOT repository layers, never shippable
+  implementation, and any output they produce is untrusted until OB-DR-1..4
+  are discharged (DR-5.1, DR-8.6). The qualified extraction lane remains
+  planck-extractor (layer IV, FV-2).
+- Layers I, III, IV, V unchanged.

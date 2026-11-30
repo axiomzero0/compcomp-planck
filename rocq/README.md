@@ -51,6 +51,9 @@ passes with it present (CEP-DR-01 DR-1.5, by the letter).
    certificate cover the same complete domains (G18 dual-engine discharge
    until OB-DR-5 lands).
 4. Peregrine integration (OB-DR-2): the `rocq/subset-report.md` artifact
-   enumerates the Planck surface accepted by the MetaRocq/ConCert route;
-   `rocq/rustc-assumptions.md` enumerates the OB-DR-4 assumptions. Neither
-   exists yet; both are prerequisite artifacts of the OB-DR rows.
+   enumerates the Planck surface accepted by the MetaRocq/ConCert route
+   (produced 2026-12-01; 46 rows, one per Volume 02 section; the Peregrine
+   revisions pinned in its §2 per CEP-DR-01 §6); `rocq/rustc-assumptions.md`
+   enumerates the OB-DR-4 assumptions and does not exist yet. The Peregrine
+   lane stays untrusted until OB-DR-1..4 (CEP-DR-01 DR-5.1); planck-extractor
+   remains the only qualified extraction lane (DR-8.6).
