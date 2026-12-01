@@ -138,6 +138,7 @@ pub fn ground_truth_v(units: &[ParseUnit]) -> String {
 
     let mut operator_done = false;
     let mut byte_done = false;
+    let mut token_done = false;
     let mut ref_keys: Option<Vec<String>> = None;
     for u in units {
         match u.kind {
@@ -169,11 +170,10 @@ pub fn ground_truth_v(units: &[ParseUnit]) -> String {
                 }
             }
             UnitKind::Token => {
-                // T5 increment boundary: the token GT section (the v3.8 domain
-                // tables) is the next engineering increment — a loud honest
-                // stop, never a silent stub.
-                eprintln!("ERROR: gt.rs token_section not implemented yet (T5 increment boundary; DR-8.9 v3.8 tables pending)");
-                std::process::exit(2);
+                if !token_done {
+                    out.push_str(&token_section());
+                    token_done = true;
+                }
             }
         }
     }
@@ -859,4 +859,65 @@ pub fn emit_ground_truth(root: &Path, units: &[ParseUnit]) {
     let text = ground_truth_v(units);
     let p = root.join("rocq").join("Effect").join("DifGroundTruth.v");
     std::fs::write(&p, text).expect("write DifGroundTruth.v");
+}
+
+/// The v3 token-domain ground-truth section (DR-8.9 v3.7/v3.8): the kernel's
+/// own judgment over the complete pinned domains, evaluated by vm_compute.
+/// (a) digit classification: 4 radices x 256 bytes, encoded valid*16 + val.
+/// (b) the radix fold: every digit string of length <= 3 over the 22-byte
+///     union alphabet x 4 radices (44,616 cases) — status/value through the
+///     proven N-mirror homomorphism (fold_specN; the binding to the unit's
+///     nat fold is the kernel theorems fold_spec_mirror + fold_judge_holds).
+/// (d) the identifier grammar: all 256 one-byte strings, the empty string,
+///     every string of length <= 3 over {a, Z, _, 0, 9}, and the curated
+///     exactness points (423 cases).
+/// (e) char decoding: all 256 raw bodies, all 256 \xHH forms (via the unit's
+///     HEXCHARS nth pattern), the 7 named escapes, the 8 \u scalar-boundary
+///     hex bodies (d7ff/e000/10ffff/d800/dfff/110000/ffffff + 0), status and
+///     value per the pinned v3.7 convention. The full-scale boundary
+///     witnesses and saturation ladders ride the same mirror in the
+///     reference-axis tables (the unit's own domain enumerations are the
+///     single source; the harness inputs are captured from these dumps).
+fn token_section() -> String {
+    let mut out = String::new();
+    out.push_str("\n(* ---- token domain (DR-8.9 v3.8; the unit's own domain enumerations are the single source) ---- *)\n\n");
+    out.push_str("Definition dv_radices : list radix := [Bin; Oct; Dec; Hex].\n\n");
+    // (a) digit classification
+    out.push_str("Definition DIGIT_VALUE_TABLE : list nat :=\n  flat_map (fun r => map (fun b => (if fst (digit_value r b) then 1 else 0) * 16 + snd (digit_value r b)) (seq 0 256)) dv_radices.\n");
+    out.push_str("Eval vm_compute in (length DIGIT_VALUE_TABLE).\n\n");
+    out.push_str("Eval vm_compute in DIGIT_VALUE_TABLE.\n\n");
+    // (b) the fold through the N mirror
+    out.push_str("Definition fold_inputs : list (list byte) := fold_len1 ++ fold_len2 ++ fold_len3.\n\n");
+    out.push_str("Definition fold_gt : list (nat * N) :=\n  flat_map (fun ds => map (fun r => fold_specN r ds 0%N) dv_radices) fold_inputs.\n");
+    out.push_str("Definition FOLD_STATUS_TABLE : list nat := map fst fold_gt.\n");
+    out.push_str("Definition FOLD_VALUE_TABLE : list N := map snd fold_gt.\n");
+    out.push_str("Eval vm_compute in (length fold_gt).\n\n");
+    out.push_str("Eval vm_compute in FOLD_STATUS_TABLE.\n\n");
+    out.push_str("Eval vm_compute in FOLD_VALUE_TABLE.\n\n");
+    out.push_str("Eval vm_compute in fold_inputs.\n\n");
+    // (d) the identifier grammar
+    out.push_str("Definition ident_inputs : list (list byte) :=\n  ident_single_bytes ++ [[]] ++ ident_len1 ++ ident_len2 ++ ident_len3 ++ ident_curated.\n");
+    out.push_str("Definition IDENT_TABLE : list nat := map (fun xs => if is_valid_identifier xs then 1 else 0) ident_inputs.\n");
+    out.push_str("Eval vm_compute in (length ident_inputs).\n\n");
+    out.push_str("Eval vm_compute in ident_inputs.\n\n");
+    out.push_str("Eval vm_compute in IDENT_TABLE.\n\n");
+    // (e) char decoding domains
+    out.push_str("Definition CHAR_RAW_STATUS : list nat := map (fun b => res_status (decode_char_literal [b])) (seq 0 256).\n");
+    out.push_str("Definition CHAR_RAW_VALUE : list N := map (fun b => res_value (decode_char_literal [b])) (seq 0 256).\n");
+    out.push_str("Definition char_xhh_body (v : byte) : list byte :=\n  [BACKSLASH; ESC_X; nth (v / 16) HEXCHARS 48; nth (v mod 16) HEXCHARS 48].\n");
+    out.push_str("Definition CHAR_XHH_STATUS : list nat := map (fun v => res_status (decode_char_literal (char_xhh_body v))) (seq 0 256).\n");
+    out.push_str("Definition CHAR_XHH_VALUE : list N := map (fun v => res_value (decode_char_literal (char_xhh_body v))) (seq 0 256).\n");
+    out.push_str("Definition named_bodies : list (list byte) :=\n  [[92; 110]; [92; 116]; [92; 114]; [92; 92]; [92; 48]; [92; 39]; [92; 34]].\n");
+    out.push_str("Definition CHAR_NAMED_STATUS : list nat := map (fun xs => res_status (decode_char_literal xs)) named_bodies.\n");
+    out.push_str("Definition CHAR_NAMED_VALUE : list N := map (fun xs => res_value (decode_char_literal xs)) named_bodies.\n");
+    out.push_str("Definition u_bodies : list (list byte) :=\n  [ [92; 117; 123; 48; 125]\n  ; [92; 117; 123; 100; 55; 70; 70; 125]\n  ; [92; 117; 123; 101; 48; 48; 48; 125]\n  ; [92; 117; 123; 49; 48; 70; 70; 70; 70; 125]\n  ; [92; 117; 123; 100; 56; 48; 48; 125]\n  ; [92; 117; 123; 100; 102; 102; 102; 125]\n  ; [92; 117; 123; 49; 49; 48; 48; 48; 48; 125]\n  ; [92; 117; 123; 102; 102; 102; 102; 102; 102; 125] ].\n");
+    out.push_str("Definition CHAR_U_STATUS : list nat := map (fun xs => res_status (decode_char_literal xs)) u_bodies.\n");
+    out.push_str("Definition CHAR_U_VALUE : list N := map (fun xs => res_value (decode_char_literal xs)) u_bodies.\n");
+    for name in [
+        "CHAR_RAW_STATUS", "CHAR_RAW_VALUE", "CHAR_XHH_STATUS", "CHAR_XHH_VALUE",
+        "CHAR_NAMED_STATUS", "CHAR_NAMED_VALUE", "CHAR_U_STATUS", "CHAR_U_VALUE",
+    ] {
+        out.push_str(&format!("Eval vm_compute in {}.\n\n", name));
+    }
+    out
 }
