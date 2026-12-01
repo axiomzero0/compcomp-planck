@@ -196,6 +196,7 @@ pub fn generated_files(root: &Path, units: &[parse::ParseUnit]) -> Vec<(PathBuf,
                 parse::UnitKind::Row => String::from("the row domain (2^8-element tuple-of-bool lattice), the eight accessors, join/meet/leq, and the pinned v1 prelude mapping (orb -> x|y, andb -> x&y, implb -> if x { y } else { true })"),
                 parse::UnitKind::Byte => String::from("the pinned ASCII character-class predicates over the u8 domain (whitespace, decimal/hex digit, identifier start/continue, comment-introducer lead bytes), the pinned named constants, and the v1 prelude mapping"),
                 parse::UnitKind::Operator => String::from("the closed column enums (opid 44 variants, assoc, arity, overflow, ordering, lookup_error), the pinned operator-row data (keys as &'static str via the v2.6 mapping, 7-tuple rows, sorted table), the five column accessors, the OP-number projection, the precedence comparison, and the fuel-shaped binary-search lookup over the pinned const array"),
+                parse::UnitKind::Token => String::from("the v3 token-domain kernels (DR-8.9): the pinned aliases, the closed token enums, per-radix digit classification, the guarded radix fold, exact integer-type range checks, the identifier grammar validator, and char-literal escape decoding"),
             };
             let is_first = lib.is_empty();
             if is_first {
@@ -219,7 +220,7 @@ pub fn generated_files(root: &Path, units: &[parse::ParseUnit]) -> Vec<(PathBuf,
                         lib.push_str("\n");
                     }
                 }
-                if u.kind == parse::UnitKind::Operator {
+                if u.kind == parse::UnitKind::Operator || u.kind == parse::UnitKind::Token {
                     lib.push_str(&emit::enums_to_rust(&crate_enums));
                 }
             }
@@ -257,6 +258,7 @@ pub fn generated_files(root: &Path, units: &[parse::ParseUnit]) -> Vec<(PathBuf,
             }
             parse::UnitKind::Byte => emit::dif_test_source_charclass(root, &group),
             parse::UnitKind::Operator => emit::dif_test_source_operator(root, &group),
+            parse::UnitKind::Token => emit::dif_test_source_token(root, &group),
         };
         out.push((dir.join("tests").join("dif_test.rs"), test));
     }
@@ -323,6 +325,21 @@ fn check_ground_truth(root: &Path, units: &[parse::ParseUnit]) -> Result<(), Str
                 for (name, sz) in OP_TABLE_SIZES {
                     sizes.insert(name.to_string(), sz);
                 }
+            }
+            parse::UnitKind::Token => {
+                // the v3.8 token-domain table sizes (DR-8.9)
+                sizes.insert(String::from("DIGIT_VALUE_TABLE"), 1_024);
+                sizes.insert(String::from("FOLD_STATUS_TABLE"), 44_616);
+                sizes.insert(String::from("FOLD_VALUE_TABLE"), 44_616);
+                sizes.insert(String::from("IDENT_TABLE"), 423);
+                sizes.insert(String::from("CHAR_RAW_STATUS_TABLE"), 256);
+                sizes.insert(String::from("CHAR_RAW_VALUE_TABLE"), 256);
+                sizes.insert(String::from("CHAR_XHH_STATUS_TABLE"), 256);
+                sizes.insert(String::from("CHAR_XHH_VALUE_TABLE"), 256);
+                sizes.insert(String::from("CHAR_NAMED_STATUS_TABLE"), 7);
+                sizes.insert(String::from("CHAR_NAMED_VALUE_TABLE"), 7);
+                sizes.insert(String::from("CHAR_U_STATUS_TABLE"), 8);
+                sizes.insert(String::from("CHAR_U_VALUE_TABLE"), 8);
             }
         }
     }

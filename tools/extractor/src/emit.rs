@@ -15,6 +15,16 @@
 // CEP:FV-AXIOMS: none
 
 use crate::parse::{Definition, EnumDecl, ListElem, MatchArm, ParseUnit, Pattern, Term, Ty, UnitKind};
+
+// v3 emission gate (DR-8.9): set per unit by emit_all; single-threaded per
+// extractor run.
+thread_local! {
+    static EMIT_V3: std::cell::Cell<bool> = std::cell::Cell::new(false);
+}
+
+fn emit_v3() -> bool {
+    EMIT_V3.with(|m| m.get())
+}
 use std::path::Path;
 
 pub fn ty_to_rust(ty: &Ty) -> String {
@@ -26,8 +36,21 @@ pub fn ty_to_rust(ty: &Ty) -> String {
             _ => n.clone(),
         },
         Ty::List(el) => match &**el {
-            Ty::Nat => String::from("&'static str"), // the pinned key mapping
-            Ty::Named(t) => format!("&'static [{}]", t),
+            Ty::Nat => {
+                if emit_v3() {
+                    // v3.3: list byte arguments are &[u8]
+                    String::from("&[u8]")
+                } else {
+                    String::from("&'static str") // the pinned key mapping
+                }
+            }
+            Ty::Named(t) => {
+                if emit_v3() {
+                    format!("&[{}]", t)
+                } else {
+                    format!("&'static [{}]", t)
+                }
+            }
             _ => String::from("&'static str"),
         },
         Ty::Tuple(comps) => {
@@ -132,6 +155,11 @@ pub fn term_to_rust(t: &Term, enums: &[EnumDecl]) -> String {
                     ("Nat.leb", 2) => return format!("{} <= {}", a0.unwrap(), a1.unwrap()),
                     ("Nat.ltb", 2) => return format!("{} < {}", a0.unwrap(), a1.unwrap()),
                     ("Nat.add", 2) => {
+                        if emit_v3() {
+                            // v3.5 (DR-8.9): the plain forms — every use site
+                            // is guarded by a kernel-proven bound
+                            return format!("({}) + ({})", a0.unwrap(), a1.unwrap());
+                        }
                         return format!(
                             "({}).saturating_add({})",
                             a0.unwrap(),
@@ -139,11 +167,25 @@ pub fn term_to_rust(t: &Term, enums: &[EnumDecl]) -> String {
                         )
                     }
                     ("Nat.sub", 2) => {
+                        if emit_v3() {
+                            return format!("({}) - ({})", a0.unwrap(), a1.unwrap());
+                        }
                         return format!(
                             "({}).saturating_sub({})",
                             a0.unwrap(),
                             a1.unwrap()
                         )
+                    }
+                    ("Nat.mul", 2) if emit_v3() => {
+                        return format!("({}) * ({})", a0.unwrap(), a1.unwrap())
+                    }
+                    ("Nat.div", 2) if emit_v3() => {
+                        return format!("({}) / ({})", a0.unwrap(), a1.unwrap())
+                    }
+                    ("n2v", 1) if emit_v3() => {
+                        // v3.5: the promotion is a pinned-skip name mapped at
+                        // call sites to (<arg> as u128)
+                        return format!("({}) as u128", a0.unwrap());
                     }
                     ("Nat.div2", 1) => return format!("({}) / 2", a0.unwrap()),
                     ("Nat.succ", 1) => {
@@ -203,6 +245,16 @@ fn emit_pattern(p: &Pattern, enums: &[EnumDecl]) -> String {
         }
         Pattern::Zero => String::from("0"),
         Pattern::Succ(_) => String::from("_"), // the fuel S-arm: base case is 0
+        // v3.3 (DR-8.9): list patterns map to Rust slice patterns
+        Pattern::Nil => String::from("[]"),
+        Pattern::ConsBinds(binds, tail) => {
+            let mut parts: Vec<String> = binds.clone();
+            if tail != "<end>" {
+                parts.push(format!("{} @ ..", tail));
+            }
+            format!("[{}]", parts.join(", "))
+        }
+        Pattern::Wild => String::from("_"),
     }
 }
 
@@ -247,10 +299,18 @@ fn emit_list_literal(elems: &[ListElem], enums: &[EnumDecl]) -> String {
 
 pub fn def_to_rust(d: &Definition, enums: &[EnumDecl]) -> String {
     if let Some(ty) = &d.ty_alias {
+        // v3.1 (DR-8.9): the pinned token aliases map to their target widths
+        let rust_ty = match (d.name.as_str(), ty) {
+            ("value", Ty::Nat) => String::from("u128"),
+            ("scalar", Ty::Nat) => String::from("u32"),
+            ("index", Ty::Nat) => String::from("usize"),
+            ("byte", Ty::Nat) => String::from("u8"),
+            _ => ty_to_rust(ty),
+        };
         return format!(
             "#[allow(non_camel_case_types)]\npub type {} = {};",
             d.name,
-            ty_to_rust(ty)
+            rust_ty
         );
     }
     // closed enums are emitted by emit_enums, not here
@@ -334,17 +394,36 @@ pub fn enums_to_rust(enums: &[EnumDecl]) -> String {
                 out.push_str("}\n\n");
             }
             Some(pairs) => {
-                // v2.14: the pinned Ok/Err pair maps to core Result
-                assert_eq!(pairs.len(), 2);
-                assert_eq!(pairs[0].0, "Ok");
-                assert_eq!(pairs[1].0, "Err");
-                out.push_str("#[allow(non_camel_case_types)]\n");
-                out.push_str(&format!(
-                    "pub type {} = Result<{}, {}>;\n\n",
-                    e.name,
-                    ty_to_rust(&Ty::Named(pairs[0].1.clone())),
-                    ty_to_rust(&Ty::Named(pairs[1].1.clone()))
-                ));
+                // v2.14: the pinned Ok/Err pair (exactly two single-argument
+                // constructors, no bare variants) maps to core Result.
+                // v3.2 (DR-8.9): any other shape is a plain enum with tuple
+                // variants in declaration order (bare + data constructors mix).
+                let is_result_pair = e.variants.is_empty()
+                    && pairs.len() == 2
+                    && pairs[0].0 == "Ok"
+                    && pairs[1].0 == "Err"
+                    && pairs[0].1.len() == 1
+                    && pairs[1].1.len() == 1;
+                if is_result_pair {
+                    out.push_str("#[allow(non_camel_case_types)]\n");
+                    out.push_str(&format!(
+                        "pub type {} = Result<{}, {}>;\n\n",
+                        e.name,
+                        ty_to_rust(&Ty::Named(pairs[0].1[0].clone())),
+                        ty_to_rust(&Ty::Named(pairs[1].1[0].clone()))
+                    ));
+                } else {
+                    out.push_str("#[allow(non_camel_case_types)]\n#[derive(Clone, Copy, PartialEq, Eq, Debug)]\n");
+                    out.push_str(&format!("pub enum {} {{\n", e.name));
+                    for v in &e.variants {
+                        out.push_str(&format!("    {},\n", v));
+                    }
+                    for (c, args) in pairs {
+                        let tys: Vec<String> = args.iter().map(|a| ty_to_rust(&Ty::Named(a.clone()))).collect();
+                        out.push_str(&format!("    {}({}),\n", c, tys.join(", ")));
+                    }
+                    out.push_str("}\n\n");
+                }
             }
         }
     }
@@ -448,6 +527,7 @@ pub fn crate_for(u: &ParseUnit) -> &'static str {
         UnitKind::Row => "planck_effect",
         UnitKind::Byte => "planck_charclass",
         UnitKind::Operator => "planck_operator",
+        UnitKind::Token => "planck_token",
     }
 }
 
@@ -481,6 +561,8 @@ pub fn emit_all(root: &Path, units: &[ParseUnit]) {
         let crate_enums: Vec<EnumDecl> =
             group.iter().flat_map(|u| u.enums.clone()).collect();
         for u in group {
+            // v3 emission gate per unit (DR-8.9)
+            EMIT_V3.with(|m| m.set(matches!(u.kind, UnitKind::Token)));
             let src_path = root.join(&u.file);
             let src_bytes = std::fs::read(&src_path).expect("read source for sha");
             let sha = sha256_hex(&src_bytes);
@@ -488,6 +570,7 @@ pub fn emit_all(root: &Path, units: &[ParseUnit]) {
                 UnitKind::Row => String::from("the row domain (2^8-element tuple-of-bool lattice), the eight accessors, join/meet/leq, and the pinned v1 prelude mapping (orb -> x|y, andb -> x&y, implb -> if x { y } else { true })"),
                 UnitKind::Byte => String::from("the pinned ASCII character-class predicates over the u8 domain (whitespace, decimal/hex digit, identifier start/continue, comment-introducer lead bytes), the pinned named constants, and the v1 prelude mapping"),
                 UnitKind::Operator => String::from("the closed column enums (opid 44 variants, assoc, arity, overflow, ordering, lookup_error), the pinned operator-row data (keys as &'static str via the v2.6 mapping, 7-tuple rows, sorted table), the five column accessors, the OP-number projection, the precedence comparison, and the fuel-shaped binary-search lookup over the pinned const array"),
+                UnitKind::Token => String::from("the v3 token-domain kernels (DR-8.9): the pinned value/scalar/index aliases (u128/u32/usize), the closed radix/ptr_width/int_ty/lit_error enums with argument-carrying variants, the lit_result Result mapping, per-radix digit classification, the guarded radix fold with the pinned failure set, exact integer-type range checks, the identifier grammar validator, and char-literal escape decoding"),
             };
             let is_first = lib.is_empty();
             if is_first {
@@ -511,6 +594,13 @@ pub fn emit_all(root: &Path, units: &[ParseUnit]) {
                         lib.push_str("\n");
                     }
                     UnitKind::Operator => {
+                        lib.push_str(PRELUDE_V1);
+                        lib.push_str("\n");
+                        lib.push_str(PRELUDE_V2);
+                        lib.push_str("\n");
+                        lib.push_str(&enums_to_rust(&crate_enums));
+                    }
+                    UnitKind::Token => {
                         lib.push_str(PRELUDE_V1);
                         lib.push_str("\n");
                         lib.push_str(PRELUDE_V2);
@@ -555,6 +645,7 @@ pub fn emit_all(root: &Path, units: &[ParseUnit]) {
             }
             UnitKind::Byte => dif_test_source_charclass(root, group),
             UnitKind::Operator => dif_test_source_operator(root, group),
+            UnitKind::Token => dif_test_source_token(root, group),
         };
         std::fs::write(dir.join("tests").join("dif_test.rs"), &test).expect("write dif test");
     }
@@ -796,7 +887,6 @@ fn reference_axis_agreement() {{
     }}
 }}
 "#,
-        src = src,
         sha = sha,
     )
 }
@@ -998,7 +1088,203 @@ fn delimiter_misses() {{
     }}
 }}
 "#,
-        src = src,
+        sha = sha,
+    )
+}
+
+/// The v3 token-lane DIF harness (DR-8.9 v3.7/v3.8): the extracted kernels vs
+/// the kernel ground truth over the complete pinned domains, both sides
+/// emitted by ONE generator (gt.rs emits the Coq tables and these includes;
+/// this file emits the comparisons — never hand-written on either side).
+pub fn dif_test_source_token(root: &Path, group: &[&ParseUnit]) -> String {
+    let sha = crate::dif::sha256_hex(
+        &std::fs::read(root.join(&group[0].file)).expect("read source for sha"),
+    );
+    let src = group[0].file.clone();
+    format!(
+        r#"//! GENERATED FILE - DO NOT EDIT. Generated by planck-extractor.
+//!
+//! DIF: differential equivalence of the extracted token kernels against the
+//! Coq kernel over the COMPLETE pinned v3.8 domains (DR-8.9): digit
+//! classification (4 radices x 256 bytes), the radix fold over every digit
+//! string of length <= 3 over the 22-byte union alphabet x 4 radices
+//! (44,616 cases, evaluated kernel-side through the proven N-mirror
+//! homomorphism fold_spec_mirror + the wiring theorem fold_judge_holds), the
+//! identifier grammar domain, and the char-decoding domains. The encoding is
+//! the pinned v3.7 convention (STATUS codes 1..10; VALUE = Ok payload else 0;
+//! digit_value encoded as valid*16 + val).
+//!
+//! CEP:FILE: extract/planck_token/tests/dif_test.rs
+//! CEP:WHAT: the generated DIF harness for the token lane (kernel ground truth vs extracted Rust over the complete v3.8 domains).
+//! CEP:WHY: DR-8.9 v3.8 qualifies the first token-domain extraction by complete-domain DIF; the extracted Rust must agree with the kernel's own judgment on every pinned case.
+//! CEP:STATUS: complete (generated)
+//! CEP:FAILURE: any mismatch fails `cargo test` loudly; regeneration is the only edit path.
+//! CEP:PROVENANCE: extractor planck-extractor; generated mechanically from rocq/Effect/TokenDomain.v (source sha256 {sha}); hand edits are non-conforming.
+//! CEP:SECURITY: repository-trusted inputs.
+
+#[allow(non_camel_case_types, non_upper_case_globals, unused)]
+mod gt {{
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/ground_truth/digit_value_table.rs"));
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/ground_truth/fold_inputs_table.rs"));
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/ground_truth/fold_status_table.rs"));
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/ground_truth/fold_value_table.rs"));
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/ground_truth/ident_inputs_table.rs"));
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/ground_truth/ident_table.rs"));
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/ground_truth/char_raw_status_table.rs"));
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/ground_truth/char_raw_value_table.rs"));
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/ground_truth/char_xhh_status_table.rs"));
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/ground_truth/char_xhh_value_table.rs"));
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/ground_truth/char_named_status_table.rs"));
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/ground_truth/char_named_value_table.rs"));
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/ground_truth/char_u_status_table.rs"));
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/ground_truth/char_u_value_table.rs"));
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/ground_truth/char_malformed_table.rs"));
+}}
+
+use planck_token::*;
+
+fn radix_at(i: usize) -> radix {{
+    match i {{ 0 => radix::Bin, 1 => radix::Oct, 2 => radix::Dec, _ => radix::Hex }}
+}}
+
+fn enc_status(x: &lit_result) -> u8 {{
+    match x {{
+        Ok(_) => 1,
+        Err(lit_error::EmptyDigits) => 2,
+        Err(lit_error::TooManyDigits(_)) => 3,
+        Err(lit_error::InvalidDigit(_, _)) => 4,
+        Err(lit_error::ValueOverflow(_)) => 5,
+        Err(lit_error::EmptyCharLiteral) => 6,
+        Err(lit_error::MultipleChars) => 7,
+        Err(lit_error::InvalidEscape) => 8,
+        Err(lit_error::SurrogateCodePoint) => 9,
+        Err(lit_error::CodePointOutOfRange(_, _)) => 10,
+    }}
+}}
+
+fn enc_value(x: &lit_result) -> u128 {{
+    match x {{ Ok(v) => *v, Err(_) => 0 }}
+}}
+
+#[test]
+fn digit_value_dif_1024() {{
+    for r in 0usize..4 {{
+        for b in 0u32..256 {{
+            let (ok, val) = digit_value(radix_at(r), b);
+            let enc: u8 = (if ok {{ 1u8 }} else {{ 0u8 }}) * 16 + val;
+            assert_eq!(
+                enc as usize, gt::DIGIT_VALUE_TABLE[r * 256 + b as usize] as usize,
+                "digit_value mismatch at radix {{}} byte {{}}", r, b
+            );
+        }}
+    }}
+}}
+
+#[test]
+fn fold_dif_44616() {{
+    for (i, ds) in gt::FOLD_INPUTS.iter().enumerate() {{
+        for r in 0usize..4 {{
+            let idx = i * 4 + r;
+            let res = parse_integer_radix(radix_at(r), ds);
+            assert_eq!(
+                enc_status(&res) as usize, gt::FOLD_STATUS_TABLE[idx] as usize,
+                "fold status mismatch at case {{}} radix {{}} (input {{:?}})", idx, r, ds
+            );
+            assert_eq!(
+                enc_value(&res), gt::FOLD_VALUE_TABLE[idx],
+                "fold value mismatch at case {{}} radix {{}} (input {{:?}})", idx, r, ds
+            );
+        }}
+    }}
+}}
+
+#[test]
+fn ident_dif_complete_domain() {{
+    for (i, xs) in gt::IDENT_INPUTS.iter().enumerate() {{
+        let got = if is_valid_identifier(xs) {{ 1 }} else {{ 0 }};
+        assert_eq!(
+            got as usize, gt::IDENT_TABLE[i] as usize,
+            "identifier mismatch at case {{}} (input {{:?}})", i, xs
+        );
+    }}
+}}
+
+#[test]
+fn char_raw_dif_256() {{
+    for b in 0u32..256 {{
+        let res = decode_char_literal(&[b]);
+        assert_eq!(
+            enc_status(&res) as usize, gt::CHAR_RAW_STATUS_TABLE[b as usize] as usize,
+            "raw status mismatch at byte {{}}", b
+        );
+        assert_eq!(
+            enc_value(&res), gt::CHAR_RAW_VALUE_TABLE[b as usize] as u128,
+            "raw value mismatch at byte {{}}", b
+        );
+    }}
+}}
+
+#[test]
+fn char_xhh_dif_256() {{
+    let hexchars: [u8; 16] = [48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 97, 98, 99, 100, 101, 102];
+    for v in 0u32..256 {{
+        let body = [92u8, 120, hexchars[(v / 16) as usize], hexchars[(v % 16) as usize]];
+        let res = decode_char_literal(&body);
+        assert_eq!(
+            enc_status(&res) as usize, gt::CHAR_XHH_STATUS_TABLE[v as usize] as usize,
+            "xhh status mismatch at value {{}}", v
+        );
+        assert_eq!(
+            enc_value(&res), gt::CHAR_XHH_VALUE_TABLE[v as usize] as u128,
+            "xhh value mismatch at value {{}}", v
+        );
+    }}
+}}
+
+#[test]
+fn char_named_dif_7() {{
+    let bodies: [&[u8]; 7] = [
+        &[92u8, 110], &[92, 116], &[92, 114], &[92, 92],
+        &[92, 48], &[92, 39], &[92, 34],
+    ];
+    for (i, body) in bodies.iter().enumerate() {{
+        let res = decode_char_literal(body);
+        assert_eq!(
+            enc_status(&res) as usize, gt::CHAR_NAMED_STATUS_TABLE[i] as usize,
+            "named status mismatch at case {{}}", i
+        );
+        assert_eq!(
+            enc_value(&res), gt::CHAR_NAMED_VALUE_TABLE[i] as u128,
+            "named value mismatch at case {{}}", i
+        );
+    }}
+}}
+
+#[test]
+fn char_u_boundaries_dif_8() {{
+    let bodies: [&[u8]; 8] = [
+        &[92u8, 117, 123, 48, 125],
+        &[92, 117, 123, 100, 55, 70, 70, 125],
+        &[92, 117, 123, 101, 48, 48, 48, 125],
+        &[92, 117, 123, 49, 48, 70, 70, 70, 70, 125],
+        &[92, 117, 123, 100, 56, 48, 48, 125],
+        &[92, 117, 123, 100, 102, 102, 102, 125],
+        &[92, 117, 123, 49, 49, 48, 48, 48, 48, 125],
+        &[92, 117, 123, 102, 102, 102, 102, 102, 102, 125],
+    ];
+    for (i, body) in bodies.iter().enumerate() {{
+        let res = decode_char_literal(body);
+        assert_eq!(
+            enc_status(&res) as usize, gt::CHAR_U_STATUS_TABLE[i] as usize,
+            "u status mismatch at case {{}}", i
+        );
+        assert_eq!(
+            enc_value(&res), gt::CHAR_U_VALUE_TABLE[i] as u128,
+            "u value mismatch at case {{}}", i
+        );
+    }}
+}}
+"#,
         sha = sha,
     )
 }

@@ -127,6 +127,10 @@ pub fn ground_truth_v(units: &[ParseUnit]) -> String {
                 out.push_str("Require Import Effect.OperatorTableData.\n");
                 out.push_str("Require Import Effect.OperatorTable.\n");
             }
+            UnitKind::Token => {
+                out.push_str("Require Import Effect.CharClass.\n");
+                out.push_str("Require Import Effect.TokenDomain.\n");
+            }
         }
     }
     out.push_str("Import ListNotations.\nImport PinnedEnums.\n\n");
@@ -163,6 +167,13 @@ pub fn ground_truth_v(units: &[ParseUnit]) -> String {
                     out.push_str(&sweep_oracle_section(&keys));
                     ref_keys = Some(keys);
                 }
+            }
+            UnitKind::Token => {
+                // T5 increment boundary: the token GT section (the v3.8 domain
+                // tables) is the next engineering increment — a loud honest
+                // stop, never a silent stub.
+                eprintln!("ERROR: gt.rs token_section not implemented yet (T5 increment boundary; DR-8.9 v3.8 tables pending)");
+                std::process::exit(2);
             }
         }
     }
