@@ -69,7 +69,7 @@ Round-3 score: **5/5 COMPLETE_AND_OPTIMAL — the vote passes unanimously.**
 - Definition pass: 26/26 volumes + SPEC-INDEX + CEP-DR-01 + VOTE-RECORD (this file); design.md byte-retained.
 - Math extraction: 8/8 kernel crates, 94 tests green in release AND debug (overflow-checks on); certificates: EXH domains verified to the case by the soundness agent (4,165 + 1,024 graphs; 917,532 ownership cells; 698,720 + 26,222 regalloc instances; 30,240 reloc lattice cases; 16,563 lookup probes; 256-row effect lattice; 524,288 leq-characterization points; 66,430 unification cases; 981,640 token cases).
 - FV artifacts: 13 MATP results (4 pass, 9 honest fail-with-disclosure, all pinned at MATP 677bea9) + 1 Z3 result (pass, Z3 5.4.1, sat/sat/unsat) + 1 Rust placement test.
-- Rocq scaffold: Effect/RowAlgebra.v (pinned laws proven by exhaustive 256-row case analysis, no Admitted/Axiom; kernel check pending first pinned build per CEP-DR-01 §6 policy).
+- Rocq scaffold: Effect/RowAlgebra.v (pinned laws proven by exhaustive 256-row case analysis, no Admitted/Axiom; kernel check RESOLVED against the first pinned build Coq 8.20.1: `rocq/build.sh` exit 0 — all 8 units coqc-compiled and coqchk-verified with `Axioms: <none>` per CEP-DR-01 §6 policy; the eight units are RowAlgebra, CharClass, CEP/CEPStandard, OperatorEnums, OperatorTableData, OperatorTable, TokenDomain, DifGroundTruth).
 - Toolchain: Rocq (foundation, bootstrapping) + Peregrine (first extraction route, untrusted until OB-DR-1..4) + MATP (complementary FO prover, pinned) — the user's decision, integrated and gated.
 
 ## 7. Round 4 (mechanical extraction pass vote, 2026-11-19)

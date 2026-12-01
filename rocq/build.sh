@@ -103,7 +103,7 @@ if [[ "$CEPCHK" != *"Axioms: <none>"* ]]; then
   exit 4
 fi
 echo "INDEPENDENT_CHECK: OK (CEPStandard: axioms none, type-in-type none, unsafe fixpoints none)"
-for UNIT in CharClass OperatorEnums OperatorTableData OperatorTable DifGroundTruth; do
+for UNIT in CharClass OperatorEnums OperatorTableData OperatorTable TokenDomain DifGroundTruth; do
   UNITCHK=$(coqchk -Q Effect Effect -o "Effect.$UNIT" 2>&1) || {
     echo "ERROR: coqchk Effect.$UNIT failed:" >&2
     printf '%s\n' "$UNITCHK" >&2
