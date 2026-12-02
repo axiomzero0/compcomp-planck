@@ -33,6 +33,24 @@ if [[ "$VERSION_OUT" != "$PIN"* ]]; then
 fi
 echo "PIN_CHECK: OK ($PIN)"
 
+# Transient-OOM retry: the kernel checks must SUCCEED — this helper only
+# absorbs sandbox memory-pressure SIGKILLs (exit 137), which are an
+# environment property, not a proof failure. A genuine proof error (any other
+# exit, or a kill that persists past the retries) still fails the build.
+compile_retry() {
+  local n=0 rc=0
+  until "$@"; do
+    rc=$?
+    if [[ $rc -eq 137 ]] && (( n < 3 )); then
+      n=$((n+1))
+      echo "retry $n after memory-pressure kill (rc=137): $*"
+      sleep 3
+    else
+      return $rc
+    fi
+  done
+}
+
 # Kernel check of EVERY .v file under rocq/ (deterministic), all under the
 # pinned logical prefix Effect (so cross-file Require paths and the coqchk
 # module name are uniform). Dependency discipline (DR-8.8 v2 pass): the
@@ -52,7 +70,7 @@ FOUNDATION_ORDER=(
 for v in "${FOUNDATION_ORDER[@]}"; do
   if [[ -f "$v" ]]; then
     echo "COMPILE: $v (foundation order)"
-    "${COMPILE[@]}" -Q Effect Effect "$v"
+    compile_retry "${COMPILE[@]}" -Q Effect Effect "$v"
   fi
 done
 while IFS= read -r v; do
@@ -63,11 +81,11 @@ while IFS= read -r v; do
     continue
   fi
   echo "COMPILE: $v"
-  "${COMPILE[@]}" -Q Effect Effect "$v"
+  compile_retry "${COMPILE[@]}" -Q Effect Effect "$v"
 done < <(find . -name "*.v" -not -path "./.*" | sort)
 if [[ -f "./Effect/DifGroundTruth.v" ]]; then
   echo "COMPILE: ./Effect/DifGroundTruth.v (generated oracle, last)"
-  "${COMPILE[@]}" -Q Effect Effect Effect/DifGroundTruth.v
+  compile_retry "${COMPILE[@]}" -Q Effect Effect Effect/DifGroundTruth.v
 fi
 echo "KERNEL_CHECK: OK (all .vo files produced)"
 
