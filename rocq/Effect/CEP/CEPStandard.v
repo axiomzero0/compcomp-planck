@@ -1,11 +1,11 @@
 (* CEP:FILE: rocq/Effect/CEP/CEPStandard.v
-   CEP:WHAT: Formal encoding of the CEP-DR-01 standard into the mathematical proofs: the extraction-only implementation rule (DR-8.1/DR-8.2), the hand-edit ban as a provenance-drift theorem, the pipeline gate transition system with the no-bypass theorem (kernel check -> mechanical extraction -> DIF qualification -> five-agent vote -> publish), the prover-version pin law (section 6), the DO-1..DO-3 dependency order (design.md section 41), the five-agent-vote acceptance rule (SPEC-INDEX section 8 and the standing instruction), the complete-domain (no-sampling) DIF principle (DR-8.3), and the Prop-erasure law (proof content never enters extracted code). Every statement below is proved with Qed; no Axiom, no Admitted, no Parameter.
+   CEP:WHAT: Formal encoding of the CEP-DR-01 standard into the mathematical proofs: the extraction-only implementation rule (DR-8.1/DR-8.2), the hand-edit ban as a provenance-drift theorem, the pipeline gate transition system with the no-bypass theorem (kernel check -> mechanical extraction -> DIF qualification -> five-agent vote -> publish), the prover-version pin law (section 6), the DO-1..DO-3 dependency order (design.md section 41), the five-agent-vote acceptance rule (SPEC-INDEX section 8 and the standing instruction), the complete-domain (no-sampling) DIF principle (DR-8.3), the Prop-erasure law (proof content never enters extracted code), the Peregrine pinned facts PF-1..PF-5 with the stricter-verdict gating law (section 3), and the OB-DR-1..4 obligation machine with the DR-5.1 sequencing law and the untrusted-lane verified-claim ban (section 5). Every statement below is proved with Qed; no Axiom, no Admitted, no Parameter.
    CEP:WHY: The standing user standard requires the CEP standard itself to be coded into the mathematical proofs, not left as prose: the discipline that bans hand-written compiler code, mandates mechanical extraction and separation, and gates publication on kernel check + DIF + a unanimous five-agent vote must be machine-checked consequences of the proof layer, so a violation is a formal, checkable impossibility rather than a policy claim.
    CEP:STATUS: complete
    CEP:FAILURE: If any gate in the transition system were bypassed, the corresponding no-bypass lemma would be false and this file would fail the kernel check; the lint (planck-extractor lint-cep) additionally pins this header and the zero-banned-token property mechanically.
    CEP:ASSUMES: Coq 8.20.1 (pinned, section 6); CEP-DR-01-rocq-peregrine-toolchain.md sections 1-8; SPEC-INDEX section 8; design.md sections 41-42; the modeling choices are stated per definition (process properties are modeled over finite inductive structures; byte-level artifacts are modeled by provenance records and equality).
    CEP:COST: kernel-check time only; no runtime content.
-   CEP:EVIDENCE: this file; coqc + coqchk (zero axioms) via rocq/build.sh; the DIF artifacts under tools/fv/extract/artifacts/ instantiate the DIF gate; spec/VOTE-RECORD.md instantiates the vote gate (rounds 1-5).
+   CEP:EVIDENCE: this file; coqc + coqchk (zero axioms) via rocq/build.sh; the DIF artifacts under tools/fv/extract/artifacts/ instantiate the DIF gate; spec/VOTE-RECORD.md instantiates the vote gate (rounds 1-5); the obligation standing instantiates the OB-DR machine (OB-DR-2 discharged round 7 5/5 via rocq/subset-report.md, rows 1/3/4 open per CEP-DR-01 section 5).
    CEP:SECURITY: repository-trusted inputs; no secrets.
    CEP:FV-CLASS: ROCQ (constructive process formalization; kernel-checked, coqchk re-verified)
    CEP:FV-PROVER: Coq 8.20.1 kernel
@@ -372,4 +372,198 @@ Proof.
   split.
   - exact (published_requires_voted s Hpub).
   - exact (regeneration_restores_conformance a b Hgen Hnod).
+Qed.
+
+(* ------------------------------------------------------------------ *)
+(* 10. CEP-DR-01 section 3: the Peregrine pinned facts (PF-1..PF-5).   *)
+(*     PF-1/PF-2/PF-3 fix the route shape: a unified lambda-box middle *)
+(*     end, frontends including Rocq (MetaRocq), backends including    *)
+(*     Rust (ConCert). PF-4/PF-5 are the load-bearing premises: the    *)
+(*     Rust leg is the least-verified leg of the adopted chain, and    *)
+(*     the pinned repository's own backend table (doc/backends.md)     *)
+(*     marks Rust verified: no / verified printer: no — the stricter   *)
+(*     leg-level verdict binds for gating. Both generations of the     *)
+(*     site wording are recorded (site_marked_verdict vs. the table),  *)
+(*     per the 2026-12-01 re-grounding in rocq/subset-report.md §3.    *)
+(* ------------------------------------------------------------------ *)
+
+Inductive backend_verification :=
+  | BackendVerified
+  | BackendPartiallyVerified
+  | BackendNotVerified.
+
+Inductive backend_leg :=
+  | LegCakeML | LegC | LegRust | LegOCaml | LegWasm | LegOther.
+
+(* The site's marking per generation (peregrine-project.github.io): the
+   2026-11-23 re-ground marks OCaml and Wasm verified and the Rust leg
+   "partially verified"; the other legs carry no verified mark. *)
+Definition site_marked_verdict (l : backend_leg) : backend_verification :=
+  match l with
+  | LegOCaml | LegWasm => BackendVerified
+  | LegRust => BackendPartiallyVerified
+  | _ => BackendNotVerified
+  end.
+
+(* The pinned repository's own backend table: the stricter, binding
+   verdict per leg. *)
+Definition leg_table_verdict (l : backend_leg) : backend_verification :=
+  match l with
+  | LegOCaml | LegWasm => BackendVerified
+  | _ => BackendNotVerified
+  end.
+
+(* The gating law: the stricter of the two verdicts binds. *)
+Definition stricter_verdict (a b : backend_verification) : backend_verification :=
+  match a, b with
+  | BackendVerified, _ => b
+  | BackendPartiallyVerified, BackendNotVerified => BackendNotVerified
+  | _, _ => a
+  end.
+
+Definition gating_verdict (l : backend_leg) : backend_verification :=
+  stricter_verdict (site_marked_verdict l) (leg_table_verdict l).
+
+Lemma rust_leg_gating_verdict_is_not_verified :
+  gating_verdict LegRust <> BackendVerified.
+Proof. simpl; discriminate. Qed.
+
+(* PF-5, as a theorem about the pipeline: whatever the lane trust is,
+   the publish gate is mandatory — a Peregrine-Rust artifact reaches
+   Published only through the same five-gate path, so under open
+   obligations it can publish only as DIF-qualified and vote-gated,
+   never as verified. *)
+Theorem peregrine_rust_output_stays_gated :
+  forall (s : artifact_state), step s Published -> s = Voted.
+Proof. intros s Hs; exact (published_requires_voted s Hs). Qed.
+
+(* ------------------------------------------------------------------ *)
+(* 11. CEP-DR-01 section 5: the extractor-qualification obligations    *)
+(*     OB-DR-1..4 and the DR-5.1 sequencing law.                       *)
+(*     OB-DR-1 extractor correctness / bounded refinement gaps;        *)
+(*     OB-DR-2 supported language subset (DISCHARGED, round 7, 5/5,    *)
+(*         spec/VOTE-RECORD.md §10 VR-19, rocq/subset-report.md);      *)
+(*     OB-DR-3 generated-Rust semantics by DIF + Z3;                   *)
+(*     OB-DR-4 rustc assumption enumeration.                           *)
+(*     Rule DR-5.1: 2 gates 3 (no subset, no equivalence claim); 1 and *)
+(*     4 gate any verified-extraction claim; until all four rows are   *)
+(*     discharged the lane stays "extraction candidate, untrusted".    *)
+(* ------------------------------------------------------------------ *)
+
+Inductive ob_state := OBOpen | OBDischarged.
+
+Record obligation := {
+  ob_name : nat;
+  ob_status : ob_state
+}.
+
+Definition all_discharged (o1 o2 o3 o4 : obligation) : Prop :=
+  ob_status o1 = OBDischarged /\ ob_status o2 = OBDischarged /\
+  ob_status o3 = OBDischarged /\ ob_status o4 = OBDischarged.
+
+Inductive extraction_lane_trust := LaneUntrusted | LaneQualified.
+
+Definition lane_trust (o1 o2 o3 o4 : obligation) : extraction_lane_trust :=
+  match ob_status o1, ob_status o2, ob_status o3, ob_status o4 with
+  | OBDischarged, OBDischarged, OBDischarged, OBDischarged => LaneQualified
+  | _, _, _, _ => LaneUntrusted
+  end.
+
+Definition verified_extraction_claimable (o1 o2 o3 o4 : obligation) : Prop :=
+  all_discharged o1 o2 o3 o4.
+
+Theorem lane_qualified_iff_all_discharged :
+  forall o1 o2 o3 o4,
+    lane_trust o1 o2 o3 o4 = LaneQualified <->
+    all_discharged o1 o2 o3 o4.
+Proof.
+  intros o1 o2 o3 o4.
+  split.
+  - intros H.
+    destruct o1 as [n1 s1]; destruct s1; destruct o2 as [n2 s2]; destruct s2;
+      destruct o3 as [n3 s3]; destruct s3; destruct o4 as [n4 s4]; destruct s4;
+      simpl in H; try discriminate H;
+      unfold all_discharged; repeat split; reflexivity.
+  - intros H.
+    destruct H as [H1 [H2 [H3 H4]]].
+    destruct o1 as [n1 s1]; simpl in H1; destruct s1; try discriminate H1.
+    destruct o2 as [n2 s2]; simpl in H2; destruct s2; try discriminate H2.
+    destruct o3 as [n3 s3]; simpl in H3; destruct s3; try discriminate H3.
+    destruct o4 as [n4 s4]; simpl in H4; destruct s4; try discriminate H4.
+    reflexivity.
+Qed.
+
+(* DR-5.1, rule one: row 2 gates row 3 — no subset, no equivalence claim. *)
+Definition dr51_two_gates_three (o2 o3 : obligation) : Prop :=
+  ob_status o3 = OBDischarged -> ob_status o2 = OBDischarged.
+
+Lemma open_subset_blocks_equivalence_claim :
+  forall o2 o3,
+    dr51_two_gates_three o2 o3 ->
+    ob_status o2 = OBOpen ->
+    ob_status o3 <> OBDischarged.
+Proof.
+  intros o2 o3 Hseq Hopen H3.
+  assert (H2 := Hseq H3).
+  rewrite Hopen in H2; discriminate H2.
+Qed.
+
+(* DR-5.1, rule two: rows 1 and 4 gate any verified-extraction claim;
+   an open row in either position blocks the claim. *)
+Lemma open_row_blocks_verified_extraction_claim :
+  forall o1 o2 o3 o4,
+    (ob_status o1 = OBOpen \/ ob_status o4 = OBOpen) ->
+    ~ verified_extraction_claimable o1 o2 o3 o4.
+Proof.
+  intros o1 o2 o3 o4 Hopen Hclaim.
+  unfold verified_extraction_claimable in Hclaim.
+  destruct Hopen as [H1 | H4]; destruct Hclaim as [C1 [C2 [C3 C4]]].
+  - rewrite H1 in C1; discriminate C1.
+  - rewrite H4 in C4; discriminate C4.
+Qed.
+
+(* The standing of the obligation rows at the 2026-12-01 feasibility
+   landing (CEP-DR-01 section 5 table): OB-DR-2 discharged (round 7,
+   5/5 COMPLETE_AND_OPTIMAL — spec/VOTE-RECORD.md §10 VR-19,
+   rocq/subset-report.md); rows 1, 3, 4 open. *)
+Definition ob1_standing : obligation := {| ob_name := 1; ob_status := OBOpen |}.
+Definition ob2_standing : obligation := {| ob_name := 2; ob_status := OBDischarged |}.
+Definition ob3_standing : obligation := {| ob_name := 3; ob_status := OBOpen |}.
+Definition ob4_standing : obligation := {| ob_name := 4; ob_status := OBOpen |}.
+
+Lemma ob2_discharge_witness : ob_status ob2_standing = OBDischarged.
+Proof. reflexivity. Qed.
+
+Lemma lane_untrusted_today :
+  lane_trust ob1_standing ob2_standing ob3_standing ob4_standing = LaneUntrusted.
+Proof. reflexivity. Qed.
+
+Corollary verified_extraction_not_claimable_today :
+  ~ verified_extraction_claimable
+      ob1_standing ob2_standing ob3_standing ob4_standing.
+Proof.
+  apply open_row_blocks_verified_extraction_claim.
+  left; reflexivity.
+Qed.
+
+(* The consequence the record operates under (CEP-DR-01 section 4,
+   layer 2): while the lane is untrusted, Peregrine output is an
+   unverified artifact — the verified claim is lawful only for the
+   qualified lane, and the unqualified lane's output must carry the
+   differential qualification against the kernel oracle (the DIF gate
+   of the transition system, section 3). *)
+Definition trust_claim_law (t : extraction_lane_trust) (v : bool) : Prop :=
+  match t with
+  | LaneUntrusted => v = false
+  | LaneQualified => True
+  end.
+
+Lemma untrusted_lane_forbids_verified_claim :
+  forall o1 o2 o3 o4 (v : bool),
+    lane_trust o1 o2 o3 o4 = LaneUntrusted ->
+    trust_claim_law (lane_trust o1 o2 o3 o4) v ->
+    v = false.
+Proof.
+  intros o1 o2 o3 o4 v Ht Hc.
+  rewrite Ht in Hc; exact Hc.
 Qed.
